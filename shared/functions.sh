@@ -46,11 +46,25 @@ install_mockzilla() {
   export PATH="/tmp:$PATH"
 }
 
+# command_text escapes text for a workflow command, so a newline in it cannot start another command.
+command_text() {
+  local s="$1"
+  s="${s//%/%25}"
+  s="${s//$'\r'/%0D}"
+  s="${s//$'\n'/%0A}"
+  printf '%s' "$s"
+}
+
+# uri prints its argument encoded for a URL query.
+uri() {
+  jq -rn --arg v "$1" '$v | @uri'
+}
+
 post_error() {
   local msg="$1" upgrade="$2"
   local comment="**Mockzilla:** $msg"
   [ -n "$upgrade" ] && comment="$comment - [upgrade]($upgrade)"
-  echo "::error::$msg"
+  echo "::error::$(command_text "$msg")"
   if [ -n "$PR_NUMBER" ]; then
     gh pr comment "$PR_NUMBER" --body "$comment" --edit-last 2>/dev/null || \
     gh pr comment "$PR_NUMBER" --body "$comment"
@@ -73,8 +87,8 @@ post_success() {
   if [ "$FIRST_USE" = "true" ]; then
     terms_notice=$'\n\nBy using Mockzilla you agree to our [Terms of Service](https://mockzilla.org/terms/) and [Privacy Policy](https://mockzilla.org/privacy/).'
   fi
-  echo "::notice::Mockzilla simulation live at $url"
-  echo "url=$url" >> "$GITHUB_OUTPUT"
+  echo "::notice::Mockzilla simulation live at $(command_text "$url")"
+  echo "url=${url//[$'\r\n']/}" >> "$GITHUB_OUTPUT"
   {
     echo "### Mockzilla"
     echo "Simulation live at $url"
@@ -93,7 +107,7 @@ surface_warnings() {
   local resp="$1" warning
   while IFS= read -r warning; do
     [ -z "$warning" ] && continue
-    echo "::warning::Mockzilla: $warning"
+    echo "::warning::Mockzilla: $(command_text "$warning")"
     if [ -n "$PR_NUMBER" ]; then
       gh pr comment "$PR_NUMBER" --body "**Mockzilla:** $warning" 2>/dev/null || true
     fi
@@ -105,10 +119,11 @@ surface_warnings() {
 handle_teardown() {
   local mode="$1" token
   token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 0; }
-  curl -sf -X POST "https://ingest.mockzilla.org/webhook?ref=${REF}" \
+  curl -sf -X POST "https://ingest.mockzilla.org/webhook?ref=$(uri "$REF")" \
     -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
-    -d "{\"repo\":\"$REPO\",\"event\":\"$EVENT\",\"action\":\"$ACTION\",\"mode\":\"${mode}\"}" \
+    -d "$(jq -cn --arg repo "$REPO" --arg event "$EVENT" --arg action "$ACTION" --arg mode "$mode" \
+      '{repo: $repo, event: $event, action: $action, mode: $mode}')" \
     2>&1 || post_error "Mockzilla teardown failed"
   exit 0
 }
@@ -124,7 +139,7 @@ handle_delete() {
     -X DELETE "https://ingest.mockzilla.org/webhook" \
     -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
-    -d "{\"repo\":\"$REPO\",\"mode\":\"${mode}\"}")
+    -d "$(jq -cn --arg repo "$REPO" --arg mode "$mode" '{repo: $repo, mode: $mode}')")
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ] 2>/dev/null; then
     local err_message
     err_message=$(jq -r '.message // empty' /tmp/mz-response.json 2>/dev/null)
@@ -140,24 +155,33 @@ handle_delete() {
 # POSTs to ingest, validates response, sets UPLOAD_URL.
 # Exits 1 on any error.
 register_upload() {
-  local mode="$1" region_field="" env_field="" host_field=""
-  local ba_user_field="" ba_pass_field="" ips_field="" services_field=""
-  [ -n "$PREFERRED_REGION" ] && region_field=",\"preferred_region\":\"$PREFERRED_REGION\""
-  [ -n "$ENVIRONMENT" ] && env_field=",\"environment\":$ENVIRONMENT"
-  [ -n "$HOST" ] && host_field=",\"host\":\"$HOST\""
-  [ -n "$BASIC_AUTH_USER" ] && ba_user_field=",\"basic_auth_user\":\"$BASIC_AUTH_USER\""
-  [ -n "$BASIC_AUTH_PASSWORD" ] && ba_pass_field=",\"basic_auth_password\":\"$BASIC_AUTH_PASSWORD\""
-  [ -n "$ALLOWED_IPS" ] && ips_field=",\"allowed_ips\":$ALLOWED_IPS"
-  [ -n "$SERVICES_JSON" ] && [ "$SERVICES_JSON" != "[]" ] && services_field=",\"services\":$SERVICES_JSON"
+  local mode="$1" body
+  body=$(jq -cn \
+    --arg repo "$REPO" --arg event "$EVENT" --arg action "$ACTION" --arg mode "$mode" \
+    --arg region "$PREFERRED_REGION" --arg host "$HOST" \
+    --arg ba_user "$BASIC_AUTH_USER" --arg ba_pass "$BASIC_AUTH_PASSWORD" \
+    --arg environment "$ENVIRONMENT" --arg ips "$ALLOWED_IPS" --arg services "$SERVICES_JSON" '
+    {repo: $repo, event: $event, action: $action, mode: $mode}
+    + (if $region != "" then {preferred_region: $region} else {} end)
+    + (if $environment != "" then {environment: ($environment | fromjson)} else {} end)
+    + (if $host != "" then {host: $host} else {} end)
+    + (if $ba_user != "" then {basic_auth_user: $ba_user} else {} end)
+    + (if $ba_pass != "" then {basic_auth_password: $ba_pass} else {} end)
+    + (if $ips != "" then {allowed_ips: ($ips | fromjson)} else {} end)
+    + (if $services != "" and $services != "[]" then {services: ($services | fromjson)} else {} end)
+  ') || {
+    post_error "The environment or allowed-ips input is not valid JSON"
+    exit 1
+  }
 
   local http_code response token
   token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
   http_code=$(curl -s -w "%{http_code}" \
     -o /tmp/mz-response.json \
-    -X POST "https://ingest.mockzilla.org/webhook?ref=${REF}" \
+    -X POST "https://ingest.mockzilla.org/webhook?ref=$(uri "$REF")" \
     -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
-    -d "{\"repo\":\"$REPO\",\"event\":\"$EVENT\",\"action\":\"$ACTION\",\"mode\":\"${mode}\"${region_field}${env_field}${host_field}${ba_user_field}${ba_pass_field}${ips_field}${services_field}}")
+    -d "$body")
   response=$(cat /tmp/mz-response.json 2>/dev/null)
   echo "::debug::Ingest HTTP ${http_code}"
 
@@ -207,7 +231,7 @@ poll_status() {
     fi
     token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
     resp=$(curl -s \
-      "https://ingest.mockzilla.org/webhook?org=${org}&repo=${repo}&ref=${REF}" \
+      "https://ingest.mockzilla.org/webhook?org=$(uri "$org")&repo=$(uri "$repo")&ref=$(uri "$REF")" \
       -H "Authorization: Bearer $token" 2>/dev/null)
     if [ -z "$resp" ]; then
       echo "Waiting for Mockzilla simulation... (no response yet)"
@@ -219,7 +243,7 @@ poll_status() {
       echo "Waiting for Mockzilla simulation..."
     else
       elapsed=$(echo "$resp" | jq -r '.elapsed_ms // 0' 2>/dev/null)
-      echo "Waiting for Mockzilla simulation... status=${status} elapsed=${elapsed}ms"
+      echo "Waiting for Mockzilla simulation... status=$(command_text "$status") elapsed=$(command_text "$elapsed")ms"
     fi
     case "$status" in
       active)
