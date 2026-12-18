@@ -1,6 +1,6 @@
 # mockzilla/actions
 
-GitHub Actions for [Mockzilla](https://mockzilla.org/) - instant API simulation from your OpenAPI specs on every push and pull request. Per-PR preview URLs, zero infrastructure required beyond `GITHUB_TOKEN`.
+GitHub Actions for [Mockzilla](https://mockzilla.org/) - instant API simulation from your OpenAPI specs on every push and pull request. Per-PR preview URLs, zero infrastructure required.
 
 ---
 
@@ -55,7 +55,7 @@ Both actions accept the same inputs:
 
 | Input | Required | Description |
 |---|---|---|
-| `token` | yes | `GITHUB_TOKEN`, used to verify repo identity. |
+| `token` | yes | `GITHUB_TOKEN`, for pull request comments and reading GitHub. |
 | `region` | no | Preferred AWS region (e.g. `us-east-1`, `ap-southeast-1`). Used as a hint on first deploy only. If the region is at capacity, the nearest available one is used instead. Has no effect after the simulation is already deployed. |
 | `environment` | no | JSON object of environment variables to set in the simulation (e.g. `'{"ENV":"production"}'`). |
 | `host` | no | The domain the simulation answers on: `mockz.io`, `mockz.net`, `mockz.org`, `mockzilla.org`, `mockzilla.de` or `mockzilla.net`. Put a label in front to ask for it: `petstore.mockz.io` answers at `https://petstore.api.mockz.io`. Fixed at the first deploy. Defaults to the org setting (or `mockz.io` if not set), with the repo name as the label. |
@@ -90,12 +90,17 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: mockzilla/actions@v1   # or mockzilla/actions/codegen@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 ```
+
+`id-token: write` lets the action ask GitHub for a token that names this
+repository, the branch or pull request, and the event. Mockzilla deploys only
+what that token names. Pull requests from forks are not deployed.
 
 `closed` has to be listed. GitHub's default activity types for `pull_request` are
 `opened`, `synchronize` and `reopened`, so a workflow that says only `pull_request:`
@@ -160,6 +165,8 @@ on:
 jobs:
   remove:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
     steps:
       - uses: mockzilla/actions@v1   # or mockzilla/actions/codegen@v1
         with:
