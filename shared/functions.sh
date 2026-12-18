@@ -2,7 +2,7 @@
 # Shared helpers sourced by portable and codegen actions.
 # Expects these env vars to be set by the caller:
 #   GITHUB_TOKEN, REPO, EVENT, ACTION, REF, DEFAULT_BRANCH, PR_NUMBER,
-#   PREFERRED_REGION, ENVIRONMENT, HOST, TIMEOUT_MINUTES
+#   PR_FROM_FORK, PREFERRED_REGION, ENVIRONMENT, HOST, TIMEOUT_MINUTES
 
 # A pull request deploys as pr-<number>: the ref is one URL segment, and a branch name can hold slashes.
 # A push to the default branch blanks the ref; any other push keeps its branch name so it can't clobber the default slot.
@@ -11,6 +11,31 @@ if [ "$EVENT" = "pull_request" ]; then
 elif [ "$REF" = "$DEFAULT_BRANCH" ]; then
   REF=""
 fi
+
+NO_TOKEN_MSG="Mockzilla could not get this run's token from GitHub"
+
+# require_id_token stops a run that cannot get a token GitHub signs for it: a
+# pull request from a fork, or a workflow without the id-token: write permission.
+require_id_token() {
+  if [ "$PR_FROM_FORK" = "true" ]; then
+    echo "::notice::Mockzilla does not deploy pull requests from forks"
+    exit 0
+  fi
+  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+    post_error "Mockzilla needs the id-token: write permission. Add it under permissions: in this workflow."
+    exit 1
+  fi
+}
+
+# ingest_token prints a token GitHub signs for this run, naming its repository,
+# ref and event. It lives a few minutes, so every request takes a fresh one.
+ingest_token() {
+  local token
+  token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+    "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fingest.mockzilla.org" | jq -r '.value // empty')
+  [ -n "$token" ] || return 1
+  echo "$token"
+}
 
 install_mockzilla() {
   GH_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}" gh release download \
@@ -78,9 +103,10 @@ surface_warnings() {
 # handle_teardown <mode>
 # Sends teardown request and exits 0.
 handle_teardown() {
-  local mode="$1"
+  local mode="$1" token
+  token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 0; }
   curl -sf -X POST "https://ingest.mockzilla.org/webhook?ref=${REF}" \
-    -H "Authorization: Bearer $GITHUB_TOKEN" \
+    -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
     -d "{\"repo\":\"$REPO\",\"event\":\"$EVENT\",\"action\":\"$ACTION\",\"mode\":\"${mode}\"}" \
     2>&1 || post_error "Mockzilla teardown failed"
@@ -92,10 +118,11 @@ handle_teardown() {
 # Releases the org's sim slot by removing the entire simulation for this repo.
 handle_delete() {
   local mode="$1"
-  local http_code
+  local http_code token
+  token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
   http_code=$(curl -s -o /tmp/mz-response.json -w "%{http_code}" \
     -X DELETE "https://ingest.mockzilla.org/webhook" \
-    -H "Authorization: Bearer $GITHUB_TOKEN" \
+    -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
     -d "{\"repo\":\"$REPO\",\"mode\":\"${mode}\"}")
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ] 2>/dev/null; then
@@ -123,15 +150,16 @@ register_upload() {
   [ -n "$ALLOWED_IPS" ] && ips_field=",\"allowed_ips\":$ALLOWED_IPS"
   [ -n "$SERVICES_JSON" ] && [ "$SERVICES_JSON" != "[]" ] && services_field=",\"services\":$SERVICES_JSON"
 
-  local http_code response
+  local http_code response token
+  token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
   http_code=$(curl -s -w "%{http_code}" \
     -o /tmp/mz-response.json \
     -X POST "https://ingest.mockzilla.org/webhook?ref=${REF}" \
-    -H "Authorization: Bearer $GITHUB_TOKEN" \
+    -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
     -d "{\"repo\":\"$REPO\",\"event\":\"$EVENT\",\"action\":\"$ACTION\",\"mode\":\"${mode}\"${region_field}${env_field}${host_field}${ba_user_field}${ba_pass_field}${ips_field}${services_field}}")
   response=$(cat /tmp/mz-response.json 2>/dev/null)
-  echo "::debug::Ingest HTTP ${http_code}: ${response}"
+  echo "::debug::Ingest HTTP ${http_code}"
 
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ] 2>/dev/null; then
     local err_message
@@ -155,6 +183,7 @@ register_upload() {
   fi
 
   UPLOAD_URL=$(echo "$response" | jq -r '.upload_url // empty')
+  [ -n "$UPLOAD_URL" ] && echo "::add-mask::$UPLOAD_URL"
   if [ -z "$UPLOAD_URL" ]; then
     post_error "No upload URL returned from Mockzilla"
     exit 1
@@ -166,7 +195,7 @@ register_upload() {
 }
 
 poll_status() {
-  local org repo deadline resp status elapsed err live_url
+  local org repo deadline resp status elapsed err live_url token
   org=$(echo "$REPO" | cut -d/ -f1)
   repo=$(echo "$REPO" | cut -d/ -f2)
   deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
@@ -176,9 +205,10 @@ poll_status() {
       post_error "Mockzilla simulation did not become active within ${TIMEOUT_MINUTES} minutes"
       exit 1
     fi
+    token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
     resp=$(curl -s \
       "https://ingest.mockzilla.org/webhook?org=${org}&repo=${repo}&ref=${REF}" \
-      -H "Authorization: Bearer $GITHUB_TOKEN" 2>/dev/null)
+      -H "Authorization: Bearer $token" 2>/dev/null)
     if [ -z "$resp" ]; then
       echo "Waiting for Mockzilla simulation... (no response yet)"
       sleep 15

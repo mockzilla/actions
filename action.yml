@@ -12,7 +12,7 @@ outputs:
 
 inputs:
   token:
-    description: GITHUB_TOKEN for repo identity verification
+    description: GITHUB_TOKEN, for pull request comments and reading GitHub. The job also needs id-token write.
     required: true
   region:
     description: |
@@ -83,6 +83,7 @@ runs:
         REF: ${{ github.ref_name }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
         PREFERRED_REGION: ${{ inputs.region }}
         ENVIRONMENT: ${{ inputs.environment }}
         HOST: ${{ inputs.host }}
@@ -94,6 +95,7 @@ runs:
         DELETE: ${{ inputs.delete }}
       run: |
         source "$GITHUB_ACTION_PATH/shared/functions.sh"
+        require_id_token
 
         if [ "$DELETE" = "true" ]; then
           handle_delete "portable"
