@@ -126,11 +126,7 @@ runs:
         register_upload "portable"
 
         echo "Uploading specs..."
-        curl -sf -X PUT "$UPLOAD_URL" \
-          -H "Content-Type: application/gzip" \
-          --data-binary @/tmp/specs.mockz || {
-            post_error "Spec upload failed - your Mockzilla simulation was not updated"
-            exit 1
-          }
+        upload_artifact /tmp/specs.mockz application/gzip \
+          "Spec upload failed - your Mockzilla simulation was not updated"
 
         poll_status

@@ -213,13 +213,34 @@ register_upload() {
     exit 1
   fi
 
+  DEPLOYMENT_ID=$(echo "$response" | jq -r '.deployment_id // empty')
+  UPLOAD_HEADERS=$(echo "$response" | jq -c '.upload_headers // {}')
+  if [ -z "$DEPLOYMENT_ID" ]; then
+    post_error "No deployment ID returned from Mockzilla"
+    exit 1
+  fi
+
   FIRST_USE=$(echo "$response" | jq -r '.first_use // empty')
 
   surface_warnings "$response"
 }
 
+# upload_artifact <file> <content type> <error message>
+# PUTs the artifact to UPLOAD_URL with the headers ingest asked for.
+upload_artifact() {
+  local file="$1" content_type="$2" fail_message="$3" header
+  local -a headers=(-H "Content-Type: $content_type")
+  while IFS= read -r header; do
+    [ -n "$header" ] && headers+=(-H "$header")
+  done < <(echo "$UPLOAD_HEADERS" | jq -r 'to_entries[] | "\(.key): \(.value)"')
+  curl -sf -X PUT "$UPLOAD_URL" "${headers[@]}" --data-binary @"$file" || {
+    post_error "$fail_message"
+    exit 1
+  }
+}
+
 poll_status() {
-  local org repo deadline resp status elapsed err live_url token
+  local org repo deadline resp status elapsed err live_url token http_code
   org=$(echo "$REPO" | cut -d/ -f1)
   repo=$(echo "$REPO" | cut -d/ -f2)
   deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
@@ -230,9 +251,14 @@ poll_status() {
       exit 1
     fi
     token=$(ingest_token) || { post_error "$NO_TOKEN_MSG"; exit 1; }
-    resp=$(curl -s \
-      "https://ingest.mockzilla.org/webhook?org=$(uri "$org")&repo=$(uri "$repo")&ref=$(uri "$REF")" \
+    http_code=$(curl -s -o /tmp/mz-status.json -w "%{http_code}" \
+      "https://ingest.mockzilla.org/webhook?org=$(uri "$org")&repo=$(uri "$repo")&deployment=$(uri "$DEPLOYMENT_ID")" \
       -H "Authorization: Bearer $token" 2>/dev/null)
+    resp=$(cat /tmp/mz-status.json 2>/dev/null)
+    if [ "$http_code" = "404" ]; then
+      post_error "Mockzilla has no record of this deploy"
+      exit 1
+    fi
     if [ -z "$resp" ]; then
       echo "Waiting for Mockzilla simulation... (no response yet)"
       sleep 15
@@ -256,6 +282,10 @@ poll_status() {
         err=$(echo "$resp" | jq -r '.error // "unknown error"')
         post_error "Mockzilla simulation failed: $err"
         exit 1
+        ;;
+      cancelled)
+        echo "::notice::Mockzilla: a newer push replaced this deploy"
+        exit 0
         ;;
     esac
     sleep 15
