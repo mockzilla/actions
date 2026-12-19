@@ -112,11 +112,7 @@ runs:
         register_upload "codegen"
 
         echo "Uploading server binary..."
-        curl -sf -X PUT "$UPLOAD_URL" \
-          -H "Content-Type: application/octet-stream" \
-          --data-binary @/tmp/mockzilla-server || {
-            post_error "Binary upload failed - your Mockzilla simulation was not updated"
-            exit 1
-          }
+        upload_artifact /tmp/mockzilla-server application/octet-stream \
+          "Binary upload failed - your Mockzilla simulation was not updated"
 
         poll_status
