@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ''
   basic-auth-user:
-    description: Username for HTTP Basic Auth on the API Explorer UI. Set it with basic-auth-password, or leave both empty. Until basic auth is set, new simulations keep History and Replay closed in the explorer; the rest of the explorer is open. This needs a server built on mockzilla v2.15.0 or later.
+    description: Username for HTTP Basic Auth on the API Explorer UI. Set it with basic-auth-password, or leave both empty. Until basic auth is set, new simulations keep History and Replay closed in the explorer; the rest of the explorer is open. Keeping History and Replay closed needs a server built on mockzilla v2.15.0 or later.
     required: false
     default: ''
   basic-auth-password:
