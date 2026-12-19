@@ -34,7 +34,7 @@ inputs:
     required: false
     default: ''
   basic-auth-user:
-    description: Username for HTTP Basic Auth on the API Explorer UI. Set together with basic-auth-password. Empty leaves the UI open.
+    description: Username for HTTP Basic Auth on the API Explorer UI. Set it with basic-auth-password, or leave both empty. Until basic auth is set, new simulations keep History and Replay closed in the explorer; the rest of the explorer is open.
     required: false
     default: ''
   basic-auth-password:
@@ -104,6 +104,8 @@ runs:
         if [ "$EVENT" = "pull_request" ] && [ "$ACTION" = "closed" ]; then
           handle_teardown "portable"
         fi
+
+        require_basic_auth_pair
 
         SERVICES_DIR="${SERVICES_DIR%/}"
         if [ ! -d "$SERVICES_DIR" ]; then

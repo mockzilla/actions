@@ -151,6 +151,19 @@ handle_delete() {
   exit 0
 }
 
+# require_basic_auth_pair
+# Exits 1 when exactly one of the basic auth username and password is set.
+require_basic_auth_pair() {
+  if [ -n "$BASIC_AUTH_USER" ] && [ -z "$BASIC_AUTH_PASSWORD" ]; then
+    post_error "basic-auth-user is set but basic-auth-password is empty. A password from a secret may be missing on this run, because Dependabot and fork runs get no Actions secrets."
+    exit 1
+  fi
+  if [ -z "$BASIC_AUTH_USER" ] && [ -n "$BASIC_AUTH_PASSWORD" ]; then
+    post_error "basic-auth-password is set but basic-auth-user is empty. Set basic-auth-user too."
+    exit 1
+  fi
+}
+
 # register_upload <mode>
 # POSTs to ingest, validates response, sets UPLOAD_URL.
 # Exits 1 on any error.
