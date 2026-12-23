@@ -23,8 +23,8 @@ inputs:
     required: false
     default: ''
   host:
-    description: The domain the simulation answers on (mockz.io, mockz.net, mockz.org, mockzilla.org,
-      mockzilla.de or mockzilla.net). Put a label in front to ask for it, petstore.mockz.io, and the
+    description: The domain the simulation answers on (mockz.io, mockz.net, mockz.org, mockzilla.de
+      or mockzilla.net). Put a label in front to ask for it, petstore.mockz.io, and the
       simulation answers at https://petstore.api.mockz.io. Fixed at the first deploy. Defaults to the org
       setting, or mockz.io, with the repo name as the label.
     required: false
