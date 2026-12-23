@@ -34,16 +34,30 @@ ingest_token() {
   token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fingest.mockzilla.org" | jq -r '.value // empty')
   [ -n "$token" ] || return 1
+  mask "$token" >&2
   echo "$token"
 }
 
+# install_mockzilla downloads the latest release's CLI and puts it on PATH once
+# its sha256 is the one GitHub lists for that file.
 install_mockzilla() {
-  GH_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}" gh release download \
+  local dir release tag asset want got
+  dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mockzilla.XXXXXX")
+  release=$(GH_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}" gh api repos/mockzilla/mockzilla/releases/latest \
+    --jq '.tag_name as $tag | .assets[] | select(.name | endswith("-linux-amd64")) | "\($tag) \(.name) \(.digest)"')
+  read -r tag asset want <<< "$release"
+  GH_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}" gh release download "$tag" \
     --repo mockzilla/mockzilla \
-    --pattern '*-linux-amd64' \
-    --output /tmp/mockzilla
-  chmod +x /tmp/mockzilla
-  export PATH="/tmp:$PATH"
+    --pattern "$asset" \
+    --output "$dir/mockzilla"
+  got=$({ sha256sum "$dir/mockzilla" 2>/dev/null || shasum -a 256 "$dir/mockzilla"; } | cut -d' ' -f1)
+  if [ "sha256:$got" != "$want" ]; then
+    rm -f "$dir/mockzilla"
+    post_error "The mockzilla CLI was not installed: its sha256 does not match the release"
+    exit 1
+  fi
+  chmod +x "$dir/mockzilla"
+  export PATH="$dir:$PATH"
 }
 
 # command_text escapes text for a workflow command, so a newline in it cannot start another command.
@@ -54,6 +68,14 @@ command_text() {
   s="${s//$'\n'/%0A}"
   printf '%s' "$s"
 }
+
+# mask hides a value in the log from here on.
+mask() {
+  [ -z "$1" ] || echo "::add-mask::$(command_text "$1")"
+}
+
+mask "$GITHUB_TOKEN"
+mask "$BASIC_AUTH_PASSWORD"
 
 # uri prints its argument encoded for a URL query.
 uri() {
@@ -220,7 +242,7 @@ register_upload() {
   fi
 
   UPLOAD_URL=$(echo "$response" | jq -r '.upload_url // empty')
-  [ -n "$UPLOAD_URL" ] && echo "::add-mask::$UPLOAD_URL"
+  mask "$UPLOAD_URL"
   if [ -z "$UPLOAD_URL" ]; then
     post_error "No upload URL returned from Mockzilla"
     exit 1
